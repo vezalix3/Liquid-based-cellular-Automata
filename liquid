@@ -1,0 +1,236 @@
+Console.WriteLine("Hello, World!");
+using LiquidCellularAutomaton;
+var options = SimulationOptions.Parse(args);
+if (options.ShowHelp)
+{
+    Console.WriteLine(SimulationOptions.Usage);
+    return;
+}
+var simulation = new LiquidSimulation(options.Width, options.Height, options.Seed);
+simulation.AddBoundaryWalls();
+var waterLeft = options.Width / 3;
+var waterRight = options.Width - waterLeft - 1;
+var waterTop = 2;
+var waterBottom = Math.Max(waterTop, options.Height / 2);
+simulation.FillWater(waterLeft, waterTop, waterRight, waterBottom);
+for (var step = 0; step < options.Steps; step++)
+    simulation.Step();
+Console.WriteLine($"Liquid cellular automaton — {options.Width}x{options.Height}, {options.Steps} steps, seed {options.Seed}");
+Console.WriteLine(simulation.Render());
+Console.WriteLine($"Water cells: {simulation.WaterCount}");
+internal sealed record SimulationOptions(int Width, int Height, int Steps, int Seed, bool ShowHelp)
+{
+    public const string Usage = """
+        Usage: dotnet run -- [--width N] [--height N] [--steps N] [--seed N] [--help]
+        Defaults: --width 48 --height 22 --steps 120 --seed 1
+        """;
+    public static SimulationOptions Parse(string[] args)
+    {
+        var width = 48;
+        var height = 22;
+        var steps = 120;
+        var seed = 1;
+        var showHelp = false;
+        for (var i = 0; i < args.Length; i++)
+        {
+            if (args[i] == "--help")
+            {
+                showHelp = true;
+                continue;
+            }
+            if (i + 1 >= args.Length || !int.TryParse(args[i + 1], out var value))
+                throw new ArgumentException($"Expected an integer after {args[i]}.\n{Usage}");
+            switch (args[i])
+            {
+                case "--width":
+                    width = value;
+                    break;
+                case "--height":
+                    height = value;
+                    break;
+                case "--steps":
+                    steps = value;
+                    break;
+                case "--seed":
+                    seed = value;
+                    break;
+                default:
+                    throw new ArgumentException($"Unknown option: {args[i]}\n{Usage}");
+            }
+            i++;
+        }
+        if (!showHelp && (width < 5 || height < 5))
+            throw new ArgumentOutOfRangeException(nameof(args), "Width and height must each be at least 5.");
+        if (!showHelp && steps < 0)
+            throw new ArgumentOutOfRangeException(nameof(args), "Steps cannot be negative.");
+        return new SimulationOptions(width, height, steps, seed, showHelp);
+    }
+}
+‎liquid-cellular-automaton/LiquidSimulation.cs‎
++181
+Lines changed: 181 additions & 0 deletions
+Diff line number	Diff line change
+namespace LiquidCellularAutomaton;
+public sealed class LiquidSimulation
+{
+    private readonly Cell[,] _cells;
+    private readonly bool[,] _updated;
+    private readonly Random _random;
+    private int _tick;
+    public LiquidSimulation(int width, int height, int seed = 1)
+    {
+        if (width < 3)
+            throw new ArgumentOutOfRangeException(nameof(width), "Width must be at least 3.");
+        if (height < 3)
+            throw new ArgumentOutOfRangeException(nameof(height), "Height must be at least 3.");
+        Width = width;
+        Height = height;
+        _cells = new Cell[width, height];
+        _updated = new bool[width, height];
+        _random = new Random(seed);
+    }
+    public int Width { get; }
+    public int Height { get; }
+    public int WaterCount
+    {
+        get
+        {
+            var count = 0;
+            foreach (var cell in _cells)
+            {
+                if (cell == Cell.Water)
+                    count++;
+            }
+            return count;
+        }
+    }
+    public void AddBoundaryWalls()
+    {
+        for (var x = 0; x < Width; x++)
+        {
+            SetWall(x, 0);
+            SetWall(x, Height - 1);
+        }
+        for (var y = 0; y < Height; y++)
+        {
+            SetWall(0, y);
+            SetWall(Width - 1, y);
+        }
+    }
+    public void SetWall(int x, int y) => _cells[x, y] = Cell.Wall;
+    public void FillWater(int left, int top, int right, int bottom)
+    {
+        ValidateCoordinate(left, top);
+        ValidateCoordinate(right, bottom);
+        if (left > right || top > bottom)
+            throw new ArgumentException("The fill rectangle must have non-negative dimensions.");
+        for (var y = top; y <= bottom; y++)
+        for (var x = left; x <= right; x++)
+        {
+            if (_cells[x, y] == Cell.Empty)
+                _cells[x, y] = Cell.Water;
+        }
+    }
+    public void Step()
+    {
+        Array.Clear(_updated);
+        for (var y = Height - 2; y > 0; y--)
+        {
+            var leftToRight = ((_tick + y) & 1) == 0;
+            for (var offset = 0; offset < Width - 2; offset++)
+            {
+                var x = leftToRight ? offset + 1 : Width - 2 - offset;
+                if (_cells[x, y] != Cell.Water || _updated[x, y])
+                    continue;
+                MoveWater(x, y);
+            }
+        }
+        _tick++;
+    }
+    public string Render()
+    {
+        var lines = new string[Height];
+        for (var y = 0; y < Height; y++)
+        {
+            var row = new char[Width];
+            for (var x = 0; x < Width; x++)
+            {
+                row[x] = _cells[x, y] switch
+                {
+                    Cell.Wall => '#',
+                    Cell.Water => '~',
+                    _ => ' '
+                };
+            }
+            lines[y] = new string(row);
+        }
+        return string.Join(Environment.NewLine, lines);
+    }
+    private void MoveWater(int x, int y)
+    {
+        var diagonalFirst = _random.Next(2) == 0 ? -1 : 1;
+        if (TryMove(x, y, x, y + 1))
+            return;
+        if (TryMove(x, y, x + diagonalFirst, y + 1)
+            || TryMove(x, y, x - diagonalFirst, y + 1))
+            return;
+        var direction = _random.Next(2) == 0 ? -1 : 1;
+        var maxDistance = Math.Min(4, Math.Max(1, (Width - 2) / 2));
+        var distance = FindHorizontalDistance(x, y, direction, maxDistance);
+        if (distance == 0)
+        {
+            direction = -direction;
+            distance = FindHorizontalDistance(x, y, direction, maxDistance);
+        }
+        if (distance == 0)
+        {
+            _updated[x, y] = true;
+            return;
+        }
+        TryMove(x, y, x + direction * _random.Next(1, distance + 1), y);
+    }
+    private int FindHorizontalDistance(int x, int y, int direction, int maxDistance)
+    {
+        var distance = 0;
+        for (var step = 1; step <= maxDistance; step++)
+        {
+            if (_cells[x + direction * step, y] != Cell.Empty)
+                break;
+            distance++;
+        }
+        return distance;
+    }
+    private bool TryMove(int fromX, int fromY, int toX, int toY)
+    {
+        if (_cells[toX, toY] != Cell.Empty)
+            return false;
+        _cells[toX, toY] = Cell.Water;
+        _cells[fromX, fromY] = Cell.Empty;
+        _updated[fromX, fromY] = true;
+        _updated[toX, toY] = true;
+        return true;
+    }
+    private void ValidateCoordinate(int x, int y)
+    {
+        if ((uint)x >= (uint)Width || (uint)y >= (uint)Height)
+            throw new ArgumentOutOfRangeException(nameof(x), $"Coordinate ({x}, {y}) is outside the grid.");
+    }
+    private enum Cell : byte
+    {
+        Empty,
+        Wall,
+        Water
+    }
+}
+‎liquid-cellular-automaton/README.md‎
++13
+Lines changed: 13 additions & 0 deletions
+Diff line number	Diff line change
+# Liquid Cellular Automaton
+A dependency-free C# console simulation of liquid using a cellular automaton. Each water cell tries to fall, then move diagonally around an obstacle, and finally spread sideways to approximate fluid pressure. Randomized choices and alternating scan order reduce directional bias.
+This is a lightweight grid-based visual model, not a computational fluid dynamics solver. It conserves water cells and is intended as a foundation for adding materials, sources, or a graphical front end.
+## Run
+```sh
+dotnet run -- --width 48 --height 22 --steps 120 --seed 1
+```
+All arguments are optional. The program renders the final state in the terminal (`#` = wall, `~` = water, blank = empty). Use `--help` to display the options.
